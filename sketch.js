@@ -53,31 +53,26 @@ let gridX, gridY, gridH;
 let matrixLayer;
 let bandLayer;
 let blurLayer;
-let drawnFor = '';
-let hourPos;
-let minutePos;
+let outdated = true;
 let goal;
 let cameFrom;
 let glide = 1;
 let glideStart = 0;
-let goalLabels;
-let oldLabels;
 let timeOverride = null;
 let overrideRuns = false;
-let lastMinute = null;
 
 function setup() {
   document.body.style.backgroundColor = PAPER;
-  const canvasSize = layout();
-  createCanvas(canvasSize.w, canvasSize.h).style('display', 'block');
+  createCanvas(...layout()).style('display', 'block');
+  drawingContext.canvas.addEventListener('contextrestored', windowResized);
+  noStroke();
   createLayers();
   readTimeOverride();
   loadClockFont();
 
   goal = cellFor(currentTime());
-  goalLabels = labelsAround(goal);
-  hourPos = goal.row;
-  minutePos = goal.col;
+  goal.labels = labelsAround(goal);
+  announceMinute();
 }
 
 function createLayers() {
@@ -87,7 +82,7 @@ function createLayers() {
   matrixLayer = createGraphics(width, height);
   bandLayer = createGraphics(width, height);
   blurLayer = createGraphics(width, height);
-  drawnFor = '';
+  outdated = true;
 }
 
 function loadClockFont() {
@@ -95,7 +90,7 @@ function loadClockFont() {
   font.load().then(
     () => {
       document.fonts.add(font);
-      drawnFor = '';
+      outdated = true;
     },
     () => console.warn('OCRABold.ttf did not load; using a fallback font.')
   );
@@ -104,31 +99,28 @@ function loadClockFont() {
 function draw() {
   const t = currentTime();
   moveBands(cellFor(t));
-  onMinuteChange(t);
 
-  const state = `${goal.row} ${goal.col} ${glide}`;
-  const moved = state !== drawnFor;
-  if (moved) drawMatrix(matrixLayer);
+  if (outdated) {
+    scrollToNow();
+    drawMatrix(matrixLayer);
+  }
   image(matrixLayer, 0, 0);
   drawColon(t.s);
 
-  if (moved) makeBlur(blurLayer);
+  if (outdated) makeBlur(blurLayer);
   image(blurLayer, 0, 0);
-  drawnFor = state;
+  outdated = false;
 
   drawSeconds(t.s);
   drawSky();
 }
 
 function windowResized() {
-  if (!matrixLayer) return;
   pixelDensity(ceil(window.devicePixelRatio));
-  const canvasSize = layout();
-  resizeCanvas(canvasSize.w, canvasSize.h, true);
+  resizeCanvas(...layout(), true);
   createLayers();
-  goalLabels = labelsAround(goal);
-  if (glide < 1) oldLabels = labelsAround(cameFrom);
-  scrollToNow();
+  goal.labels = labelsAround(goal);
+  if (glide < 1) cameFrom.labels = labelsAround(cameFrom);
   redraw();
 }
 
@@ -184,8 +176,7 @@ function widened(u, focus, near) {
 
 function swelling(x, focus) {
   const middle = squeezed(focus, focus);
-  const end = squeezed(focus + (x < middle ? -REACH_COLS : REACH_COLS), focus);
-  return bell((x - middle) / (end - middle));
+  return bell((x - middle) / (squeezed(focus + REACH_COLS, focus) - middle));
 }
 
 function labelAround(cell, focus, u, v) {
@@ -225,7 +216,7 @@ function labelsAround(cell) {
 }
 
 function labelNow(i) {
-  return glide === 1 ? goalLabels[i] : inBetween(oldLabels[i], goalLabels[i]);
+  return glide === 1 ? goal.labels[i] : inBetween(cameFrom.labels[i], goal.labels[i]);
 }
 
 function drawArea(g, { u0, v0, u1, v1 }) {
@@ -268,26 +259,18 @@ function drawSoftly(g, ink, softness, shape) {
   const ctx = g.drawingContext;
   const away = 2 * width;
   g.push();
-  if (softness > 0) {
-    g.fill(0);
-    g.translate(-away, 0);
-    ctx.shadowColor = color(ink).toString();
-    ctx.shadowBlur = softness * g.pixelDensity();
-    ctx.shadowOffsetX = away * g.pixelDensity();
-  } else {
-    g.fill(ink);
-  }
+  g.fill(0);
+  g.translate(-away, 0);
+  ctx.shadowColor = color(ink).toString();
+  ctx.shadowBlur = softness * g.pixelDensity();
+  ctx.shadowOffsetX = away * g.pixelDensity();
   shape();
   g.pop();
 }
 
 function stops(a, b, n) {
-  const list = [a];
-  for (let p = max(0, floor(a * 4) / 4); p <= min(n, b); p += 0.25) {
-    if (p > a && p < b) list.push(p);
-  }
-  list.push(b);
-  return list;
+  const quarters = Array.from({ length: 4 * n + 1 }, (_, i) => i / 4);
+  return [a, ...quarters.filter((p) => p > a && p < b), b];
 }
 
 function apart(p, q) {
@@ -299,7 +282,8 @@ function towards(p, q, r) {
   return { x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t) };
 }
 
-function spans(pos, n) {
+function spans(axis, n) {
+  const pos = glide === 1 ? goal[axis] : onRing(cameFrom[axis], goal[axis], n, glide);
   return [pos, pos - n]
     .map((p) => [max(p, 0), min(p + 1, n)])
     .filter(([start, end]) => end > start);
@@ -307,12 +291,12 @@ function spans(pos, n) {
 
 function hourBands() {
   const bleed = BLEED * labelSize;
-  return spans(hourPos, ROWS).map(([v0, v1]) => ({ u0: -bleed, v0, u1: COLS + bleed, v1 }));
+  return spans('row', ROWS).map(([v0, v1]) => ({ u0: -bleed, v0, u1: COLS + bleed, v1 }));
 }
 
 function minuteBands() {
   const bleed = BLEED * labelSize;
-  return spans(minutePos, COLS).map(([u0, u1]) => ({ u0, v0: -bleed, u1, v1: ROWS + bleed }));
+  return spans('col', COLS).map(([u0, u1]) => ({ u0, v0: -bleed, u1, v1: ROWS + bleed }));
 }
 
 function crossings() {
@@ -400,8 +384,6 @@ function drawSeconds(s) {
   const fullSize = DISC_SIZE * labelSize;
   const softness = DISC_SOFT_EDGE * labelSize;
 
-  push();
-  noStroke();
   for (const band of minuteBands()) {
     const rest = beyondBand(band, 0, DISC_GAP * labelSize + fullSize / 2);
     const x = rest.x;
@@ -413,7 +395,6 @@ function drawSeconds(s) {
     if (s > 0) drawSoftly(window, DISC_INK, softness, part);
     if (jumping) drawSoftly(window, faded(DISC_INK, fullness), softness, disc);
   }
-  pop();
 }
 
 function beyondBand({ u0, u1 }, end, distance) {
@@ -443,8 +424,6 @@ function drawSky() {
   const fullSize = SKY_SIZE * labelSize;
   const softness = SKY_SOFT_EDGE * labelSize;
 
-  push();
-  noStroke();
   for (const band of minuteBands()) {
     const { x, y } = beyondBand(band, ROWS, SKY_GAP * labelSize + fullSize / 2);
     const size = fullSize * (band.u1 - band.u0);
@@ -455,7 +434,6 @@ function drawSky() {
       drawSoftly(window, SUN_INK, softness, () => sun(x, y, size));
     }
   }
-  pop();
 }
 
 function sun(x, y, size) {
@@ -492,30 +470,27 @@ function moon(x, y, size) {
 function moveBands(target) {
   if (target.row !== goal.row || target.col !== goal.col || target.pm !== goal.pm) {
     cameFrom = goal;
-    oldLabels = goalLabels;
     goal = target;
-    goalLabels = labelsAround(goal);
+    goal.labels = labelsAround(goal);
     glide = 0;
     glideStart = millis();
+    announceMinute();
   }
   if (glide < 1) {
+    outdated = true;
     const t = min((millis() - glideStart) / GLIDE_MS, 1);
     glide = t < 1 ? (1 - cos(PI * t)) / 2 : 1;
-    hourPos = onRing(cameFrom.row, goal.row, ROWS, glide);
-    minutePos = onRing(cameFrom.col, goal.col, COLS, glide);
   }
 }
 
 function onRing(from, to, n, t) {
-  let gap = (((to - from) % n) + n) % n;
+  let gap = (to - from + n) % n;
   if (gap > n / 2) gap -= n;
-  return (((from + gap * t) % n) + n) % n;
+  return (from + gap * t + n) % n;
 }
 
 function drawMatrix(g) {
   g.background(PAPER);
-  g.noStroke();
-
   drawBands(bandLayer);
   g.image(bandLayer, 0, 0);
 
@@ -556,7 +531,6 @@ function faded(ink, opacity) {
 function drawColon(s) {
   const wave = constrain(1.5 + 2 * cos(TWO_PI * s / BLINK_SECONDS), 0, 1);
   push();
-  noStroke();
   const nudge = setLabelStyle(window);
   setRowInk(window, goal.row, lerp(BLINK_LOW, 1, wave));
   drawLabel(window, goal.row * COLS + goal.col, ':', nudge);
@@ -608,12 +582,13 @@ function layout() {
   gridY = floor((h - gridH) / 2);
   document.body.style.overflowX = w > windowWidth ? 'auto' : 'hidden';
   document.body.style.overflowY = h > windowHeight ? 'auto' : 'hidden';
-  return { w, h };
+  return [w, h];
 }
 
 function scrollToNow() {
   if (width <= windowWidth) return;
-  window.scrollTo({ left: max(0, cellBox(goal).x - windowWidth / 2) });
+  const from = glide < 1 ? cameFrom : goal;
+  window.scrollTo({ left: lerp(cellBox(from).x, cellBox(goal).x, glide) - windowWidth / 2 });
 }
 
 function currentTime() {
@@ -638,12 +613,8 @@ function cellFor(t) {
   return { row: h12 - 1, col: t.m, pm: t.h >= 12 };
 }
 
-function onMinuteChange(t) {
-  const minuteOfDay = t.h * 60 + t.m;
-  if (minuteOfDay === lastMinute) return;
-  lastMinute = minuteOfDay;
-  console.log(t.m);
-  scrollToNow();
+function announceMinute() {
+  console.log(goal.col);
 
   const now = `${nf(goal.row + 1, 2)}:${nf(goal.col, 2)}`;
   const [symbol, half] = goal.pm ? ['moon', 'p.m.'] : ['sun', 'a.m.'];
