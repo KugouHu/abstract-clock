@@ -8,6 +8,7 @@ const BLEED = 0.5;
 const SOFT_EDGE = 0.6;
 const PAD = 1.2;
 const MIN_LABEL = 5.5;
+const FONT_SCALE = 0.845;
 
 const MAGNIFY = 4;
 const REACH_COLS = 10;
@@ -90,13 +91,13 @@ function createLayers() {
 }
 
 function loadClockFont() {
-  const font = new FontFace('ClockFont', 'local("OCR A Extended"), local("OCRAExtended")');
+  const font = new FontFace('ClockFont', 'url("OCRABold.ttf")', { weight: 'bold' });
   font.load().then(
     () => {
       document.fonts.add(font);
       drawnFor = '';
     },
-    () => console.warn('OCR A Extended is not installed; using a fallback font.')
+    () => console.warn('OCRABold.ttf did not load; using a fallback font.')
   );
 }
 
@@ -573,7 +574,7 @@ function drawLabel(g, i, txt, nudge) {
   const snap = (value, steps) => (glide < 1 ? round(value * steps) / steps : value);
   const tilt = 0.0005;
   const { x, y, size, angle, opacity } = labelNow(i);
-  const ts = snap(size, 4);
+  const ts = snap(size, 4) * FONT_SCALE;
   g.textSize(ts);
   g.push();
   g.translate(snap(x, 2), snap(y, 2));
